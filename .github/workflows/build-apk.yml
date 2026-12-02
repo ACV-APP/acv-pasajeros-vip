@@ -42,7 +42,6 @@ jobs:
 
       - name: Configurar permisos GPS nativos, nombre y WhatsApp
         run: |
-          MANIFEST="android/app/src/main/AndroidManifest.xml"
           python3 -c '
           p = "android/app/src/main/AndroidManifest.xml"
           s = open(p).read()
