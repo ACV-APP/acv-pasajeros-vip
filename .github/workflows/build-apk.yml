@@ -22,10 +22,10 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Instalar Capacitor y generar proyecto Android
+      - name: Instalar Capacitor y plugin nativo GPS
         run: |
           npm init -y
-          npm install @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6 @capacitor/assets
+          npm install @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6 @capacitor/geolocation@6 @capacitor/assets
           npx cap init "Arte Creación Visual Pasajeros" "mx.artecreacionvisual.pasajeros" --web-dir=www
           npx cap add android
 
@@ -40,10 +40,22 @@ jobs:
             npx capacitor-assets generate --android
           fi
 
-      - name: Configurar nombre con acento, permisos GPS y WhatsApp
+      - name: Configurar permisos GPS nativos, nombre y WhatsApp
         run: |
           MANIFEST="android/app/src/main/AndroidManifest.xml"
-          sed -i 's/<\/manifest>/<uses-permission android:name="android.permission.INTERNET" \/><uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" \/><uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" \/><uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" \/><uses-feature android:name="android.hardware.location.gps" android:required="false" \/><\/manifest>/' $MANIFEST
+          python3 -c '
+          p = "android/app/src/main/AndroidManifest.xml"
+          s = open(p).read()
+          perms = """
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+              <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+              <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+              <uses-feature android:name="android.hardware.location.gps" android:required="false" />
+          """
+          s = s.replace("</manifest>", perms + "\n</manifest>")
+          open(p, "w").write(s)
+          '
 
           CONFIG="capacitor.config.json"
           cat << 'EOF' > $CONFIG
@@ -57,6 +69,7 @@ jobs:
                 "*.openstreetmap.org",
                 "*.project-osrm.org",
                 "ipwho.is",
+                "ipapi.co",
                 "wa.me",
                 "*.whatsapp.com",
                 "*.artecreacionvisual.mx"
