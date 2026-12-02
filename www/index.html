@@ -1261,6 +1261,7 @@
             let deliveryFee = 0;
             let driverTimer = null;
             let hardwareWatchId = null;
+            let capWatchCallbackId = null;
             let isExactMode = true;
             let selectedPaymentLabel = "Pago en Efectivo";
             let themeIndex = 0;
@@ -1407,16 +1408,15 @@
 
                 setTxt("originCoordsLabel", (currentLang === "es" ? "Abordaje: " : "Pickup: ") + lat.toFixed(5) + ", " + lng.toFixed(5));
 
-                if (fillInput) {
-                    const inp = document.getElementById("originInput");
-                    if (inp) inp.value = originLabel;
+                const inp = document.getElementById("originInput");
+                if (inp && (fillInput || !inp.value.trim() || inp.value.indexOf("Coord:") !== -1)) {
+                    inp.value = originLabel;
                 }
 
                 fetchDetailedAddressFromCoords(lat, lng, customAddressText, function (detailedOrigin) {
                     originLabel = detailedOrigin;
-                    if (fillInput) {
-                        const inp = document.getElementById("originInput");
-                        if (inp) inp.value = detailedOrigin;
+                    if (inp && (fillInput || inp.value.indexOf("Coord:") !== -1)) {
+                        inp.value = detailedOrigin;
                     }
                 });
 
@@ -1428,14 +1428,11 @@
             }
 
             window.requestExactHardwareTracking = function () {
-                if (isExactMode) {
-                    window.switchToApproximateMode();
-                } else {
-                    window.startExactTracking();
-                }
+                showToast(currentLang === "es" ? "📡 Calibrando GPS en vivo..." : "📡 Calibrating live GPS...");
+                window.startExactTracking(true);
             };
 
-            window.startExactTracking = function () {
+            window.startExactTracking = async function (forceFill) {
                 isExactMode = true;
                 setTxt("gpsHeaderBtn", "📡 GPS...");
 
@@ -1444,63 +1441,109 @@
                     hardwareWatchId = null;
                 }
 
-                if (!("geolocation" in navigator)) {
-                    fallbackNetworkGeolocation("✓ Red");
+                const capGeo = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.Geolocation;
+
+                if (capGeo && capWatchCallbackId !== null) {
+                    try { await capGeo.clearWatch({ id: capWatchCallbackId }); } catch (e) {}
+                    capWatchCallbackId = null;
+                }
+
+                // CAPA 1: PUENTE NATIVO CAPACITOR (FUSED LOCATION ANDROID / iOS)
+                if (capGeo) {
+                    try {
+                        const perm = await capGeo.requestPermissions();
+                        if (perm && (perm.location === "granted" || perm.coarseLocation === "granted")) {
+                            const pos = await capGeo.getCurrentPosition({
+                                enableHighAccuracy: true,
+                                timeout: 12000,
+                                maximumAge: 3000
+                            });
+                            if (pos && pos.coords) {
+                                applyOriginLocation(pos.coords.latitude, pos.coords.longitude, "✓ GPS Vivo", "Ubicación GPS", true);
+                                if (forceFill) {
+                                    showToast(currentLang === "es" ? "✓ Ubicación real satelital fijada" : "✓ Real satellite location set");
+                                }
+                                capWatchCallbackId = await capGeo.watchPosition(
+                                    { enableHighAccuracy: true, timeout: 15000, maximumAge: 2000 },
+                                    function (wPos) {
+                                        if (wPos && wPos.coords) {
+                                            applyOriginLocation(wPos.coords.latitude, wPos.coords.longitude, "✓ GPS Vivo", "Ubicación GPS", false);
+                                        }
+                                    }
+                                );
+                                return;
+                            }
+                        }
+                    } catch (err) {
+                        // Continúa a Capa 2 si el hardware tarda en responder
+                    }
+                }
+
+                // CAPA 2: GEOLOCALIZACIÓN WEB DUAL (RÁPIDA + ALTA PRECISIÓN PC/MÓVIL)
+                if ("geolocation" in navigator) {
+                    let gotFirstFix = false;
+
+                    navigator.geolocation.getCurrentPosition(
+                        function (fastPos) {
+                            gotFirstFix = true;
+                            applyOriginLocation(fastPos.coords.latitude, fastPos.coords.longitude, "✓ GPS Vivo", "Ubicación GPS", true);
+                            if (forceFill) {
+                                showToast(currentLang === "es" ? "✓ Ubicación real integrada" : "✓ Real location applied");
+                            }
+                        },
+                        function () {},
+                        { enableHighAccuracy: false, timeout: 5000, maximumAge: 10000 }
+                    );
+
+                    navigator.geolocation.getCurrentPosition(
+                        function (exactPos) {
+                            gotFirstFix = true;
+                            applyOriginLocation(exactPos.coords.latitude, exactPos.coords.longitude, "✓ GPS Vivo", "Ubicación GPS", true);
+                        },
+                        function () {
+                            if (!gotFirstFix && !originCoords) {
+                                fallbackNetworkGeolocation("✓ Red", Boolean(forceFill));
+                            }
+                        },
+                        { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 }
+                    );
+
+                    hardwareWatchId = navigator.geolocation.watchPosition(
+                        function (wPos) {
+                            applyOriginLocation(wPos.coords.latitude, wPos.coords.longitude, "✓ GPS Vivo", "Ubicación GPS", false);
+                        },
+                        function () {},
+                        { enableHighAccuracy: true, maximumAge: 3000, timeout: 15000 }
+                    );
                     return;
                 }
 
-                navigator.geolocation.getCurrentPosition(
-                    function (pos) {
-                        const lat = pos.coords.latitude;
-                        const lng = pos.coords.longitude;
-                        applyOriginLocation(lat, lng, "✓ GPS", "Ubicación GPS", false);
-
-                        hardwareWatchId = navigator.geolocation.watchPosition(
-                            function (wPos) {
-                                applyOriginLocation(wPos.coords.latitude, wPos.coords.longitude, "✓ GPS", "Ubicación GPS", false);
-                            },
-                            function () {},
-                            { enableHighAccuracy: true, maximumAge: 5000 }
-                        );
-                    },
-                    function () {
-                        const btn = document.getElementById("gpsHeaderBtn");
-                        if (btn) {
-                            btn.textContent = "● GPS";
-                            btn.classList.remove("connected");
-                        }
-                        if (!originCoords) {
-                            fallbackNetworkGeolocation("● GPS");
-                        }
-                    },
-                    { enableHighAccuracy: true, timeout: 7000, maximumAge: 0 }
-                );
+                // CAPA 3: TRIANGULACIÓN IP MULTI-SERVIDOR
+                fallbackNetworkGeolocation("✓ Red", Boolean(forceFill));
             };
 
-            window.switchToApproximateMode = function () {
-                isExactMode = false;
-                if (hardwareWatchId !== null && navigator.geolocation) {
-                    navigator.geolocation.clearWatch(hardwareWatchId);
-                    hardwareWatchId = null;
-                }
-                setTxt("gpsHeaderBtn", "📡 Red...");
-                fallbackNetworkGeolocation("✓ Red");
-            };
-
-            function fallbackNetworkGeolocation(labelTag) {
+            function fallbackNetworkGeolocation(labelTag, forceFill) {
                 fetch(PROTO + "ipwho.is/")
                     .then(function (r) { return r.json(); })
                     .then(function (data) {
                         if (data && data.success && data.latitude && data.longitude) {
                             const cityLabel = (data.city || "Ubicación") + ", " + (data.region || "");
-                            applyOriginLocation(Number(data.latitude), Number(data.longitude), labelTag, cityLabel, false);
+                            applyOriginLocation(Number(data.latitude), Number(data.longitude), labelTag, cityLabel, Boolean(forceFill));
+                        } else {
+                            return fetch(PROTO + "ipapi.co/json/").then(function (r2) { return r2.json(); });
+                        }
+                    })
+                    .then(function (data2) {
+                        if (data2 && data2.latitude && data2.longitude) {
+                            const cityLabel2 = (data2.city || "Ubicación") + ", " + (data2.region || "");
+                            applyOriginLocation(Number(data2.latitude), Number(data2.longitude), labelTag, cityLabel2, Boolean(forceFill));
                         } else if (!originCoords) {
-                            applyOriginLocation(20.6736, -103.344, labelTag, "Guadalajara, Jalisco", false);
+                            applyOriginLocation(20.6736, -103.344, labelTag, "Guadalajara, Jalisco", Boolean(forceFill));
                         }
                     })
                     .catch(function () {
                         if (!originCoords) {
-                            applyOriginLocation(20.6736, -103.344, labelTag, "Guadalajara, Jalisco", false);
+                            applyOriginLocation(20.6736, -103.344, labelTag, "Guadalajara, Jalisco", Boolean(forceFill));
                         }
                     });
             }
@@ -1636,7 +1679,7 @@
             window.setOriginFromInput = function () {
                 const raw = document.getElementById("originInput").value.trim();
                 if (!raw) {
-                    window.startExactTracking();
+                    window.startExactTracking(true);
                     return;
                 }
                 resolveAddressOrMapsLink(raw, function (lat, lng, label) {
@@ -2154,9 +2197,7 @@
             renderFleetAndExtras();
             updateTripBarUI();
             startMiniCarGreetingAnimation();
-
-            fallbackNetworkGeolocation("📡 GPS...");
-            window.startExactTracking();
+            window.startExactTracking(true);
         })();
     </script>
 </body>
